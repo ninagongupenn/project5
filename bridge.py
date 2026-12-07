@@ -84,7 +84,7 @@ def scan_blocks(chain, contract_info="contract_info.json"):
     logs = []
 
     # Scan the last five blocks individually.
-    for block in range(max(0, latest - 4), latest + 1):
+    for block in range(max(0, latest - 19), latest + 1):
 
         # Retry each request up to three times.
         for attempt in range(3):
