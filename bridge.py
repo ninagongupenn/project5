@@ -14,7 +14,7 @@ def connect_to(chain):
         api_url = "https://api.avax-test.network/ext/bc/C/rpc"
 
     if chain == 'destination':
-        api_url = "https://data-seed-prebsc-1-s1.binance.org:8545/"
+        api_url = "https://bsc-testnet-rpc.publicnode.com"
 
     if chain in ['source', 'destination']:
         w3 = Web3(Web3.HTTPProvider(api_url))
