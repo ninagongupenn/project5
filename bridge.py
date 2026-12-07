@@ -10,6 +10,11 @@ import time
 
 
 def connect_to(chain):
+    """
+    Connect to the requested blockchain.
+    Source is Avalanche and destination is BNB.
+    """
+
     if chain == 'source':
         api_url = "https://api.avax-test.network/ext/bc/C/rpc"
 
@@ -18,6 +23,7 @@ def connect_to(chain):
 
     if chain in ['source', 'destination']:
         w3 = Web3(Web3.HTTPProvider(api_url))
+
         w3.middleware_onion.inject(
             ExtraDataToPOAMiddleware, layer=0
         )
@@ -27,11 +33,14 @@ def connect_to(chain):
 
 def get_contract_info(chain, contract_info):
     """
-    Load the contract_info file into a dictionary.
+    Load the contract address and ABI from
+    contract_info.json.
     """
+
     try:
         with open(contract_info, 'r') as f:
             contracts = json.load(f)
+
     except Exception as e:
         print(f"Failed to read contract info\n{e}")
         return 0
@@ -41,20 +50,24 @@ def get_contract_info(chain, contract_info):
 
 def scan_blocks(chain, contract_info="contract_info.json"):
     """
-    Scan the last five blocks.
+    Scan recent blocks for bridge events.
 
-    Deposit on source: call wrap on destination.
-    Unwrap on destination: call withdraw on source.
+    If a Deposit event is found on Avalanche,
+    call wrap on BNB.
+
+    If an Unwrap event is found on BNB,
+    call withdraw on Avalanche.
     """
 
-    # Validate the chain.
+    # Validate the requested chain.
     if chain not in ['source', 'destination']:
         print(f"Invalid chain: {chain}")
         return 0
 
-    # Connect to both blockchains.
+    # Determine the opposite blockchain.
     other = "destination" if chain == "source" else "source"
 
+    # Connect to both blockchains.
     w3 = connect_to(chain)
     target_w3 = connect_to(other)
 
@@ -62,19 +75,22 @@ def scan_blocks(chain, contract_info="contract_info.json"):
     info = get_contract_info(chain, contract_info)
     target_info = get_contract_info(other, contract_info)
 
+    # Create the contract being scanned.
     contract = w3.eth.contract(
         address=Web3.to_checksum_address(info["address"]),
         abi=info["abi"]
     )
 
+    # Create the contract receiving the transaction.
     target = target_w3.eth.contract(
         address=Web3.to_checksum_address(target_info["address"]),
         abi=target_info["abi"]
     )
 
-    # Determine which event to look for.
+    # Get the latest block number.
     latest = w3.eth.block_number
 
+    # Determine which event to search for.
     if chain == "source":
         event = contract.events.Deposit
     else:
@@ -83,11 +99,17 @@ def scan_blocks(chain, contract_info="contract_info.json"):
     # Store all events found.
     logs = []
 
-    # Scan the last five blocks individually.
-    for block in range(max(0, latest - 19), latest + 1):
+    # Temporarily scan 20 blocks for debugging.
+    start_block = max(0, latest - 19)
 
-        # Retry each request up to three times.
+    print(f"Scanning {chain}: blocks {start_block} to {latest}")
+
+    # Scan each block individually.
+    for block in range(start_block, latest + 1):
+
+        # Retry each RPC request up to three times.
         for attempt in range(3):
+
             try:
                 block_logs = event().get_logs(
                     from_block=block,
@@ -98,12 +120,16 @@ def scan_blocks(chain, contract_info="contract_info.json"):
                 break
 
             except Exception as e:
+
                 if attempt == 2:
                     raise
 
                 time.sleep(2)
 
-    # Stop only after checking all five blocks.
+    # Display the number of events found.
+    print(f"Found {len(logs)} events")
+
+    # Stop if no events were found.
     if not logs:
         return
 
@@ -112,51 +138,64 @@ def scan_blocks(chain, contract_info="contract_info.json"):
         os.environ["BRIDGE_PRIVATE_KEY"]
     )
 
+    # Get the starting nonce once.
+    nonce = target_w3.eth.get_transaction_count(
+        account.address, "pending"
+    )
+
     # Process every event found.
     for log in logs:
+
         args = log["args"]
 
+        # Deposit on Avalanche means wrap on BNB.
         if chain == "source":
+
             action = target.functions.wrap(
                 args["token"],
                 args["recipient"],
                 args["amount"]
             )
 
+        # Unwrap on BNB means withdraw on Avalanche.
         else:
+
             action = target.functions.withdraw(
                 args["underlying_token"],
                 args["to"],
                 args["amount"]
             )
 
-        # Build the transaction.
+        # Build the transaction using the current nonce.
         tx = action.build_transaction({
             "from": account.address,
-            "nonce": target_w3.eth.get_transaction_count(
-                account.address, "pending"
-            ),
+            "nonce": nonce,
             "chainId": target_w3.eth.chain_id,
             "gasPrice": target_w3.eth.gas_price,
         })
 
-        # Sign the transaction.
+        # Sign the transaction with the private key.
         signed = account.sign_transaction(tx)
 
-        # Send the transaction.
+        # Broadcast the transaction.
         tx_hash = target_w3.eth.send_raw_transaction(
             signed.raw_transaction
         )
 
-        # Wait for confirmation.
+        # Wait for transaction confirmation.
         receipt = target_w3.eth.wait_for_transaction_receipt(
             tx_hash
         )
 
         # Check whether the transaction succeeded.
         if receipt["status"] != 1:
+
             raise RuntimeError(
                 f"Bridge transaction failed: {tx_hash.hex()}"
             )
 
+        # Display the successful transaction.
         print(f"Relayed {chain} event: {tx_hash.hex()}")
+
+        # Increase the nonce for the next transaction.
+        nonce += 1
